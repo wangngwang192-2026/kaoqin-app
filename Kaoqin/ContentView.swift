@@ -175,6 +175,117 @@ enum CycleMath {
     }
 }
 
+
+// MARK: - 日期选择弹窗
+
+final class MarkPopup: ObservableObject {
+    @Published var date: Date?
+    @Published var anchor: CGRect = .zero
+    @Published var cycle: Cycle?
+    func show(date: Date, anchor: CGRect, cycle: Cycle) {
+        self.date = date; self.anchor = anchor; self.cycle = cycle
+    }
+    func hide() { date = nil; cycle = nil }
+}
+
+struct MarkPopupOverlay: View {
+    @ObservedObject var store: AttendanceStore
+    @ObservedObject var popup: MarkPopup
+
+    var body: some View {
+        GeometryReader { geo in
+            if let date = popup.date, let cycle = popup.cycle {
+                let origin = geo.frame(in: .global).origin
+                let anchor = popup.anchor.offsetBy(dx: -origin.x, dy: -origin.y)
+                let mark = store.mark(for: date)
+                let restCount = store.count(.rest, in: cycle)
+                let total = store.leaveQuota + store.paidDays(for: cycle)
+                // 额度用完且本日不是休假时，休假灰掉点不了
+                let restDisabled = mark != .rest && restCount >= total
+                let rows = mark == nil ? 3 : 4
+                let w: CGFloat = 124
+                let h: CGFloat = CGFloat(rows) * 40 + (mark == nil ? 12 : 21)
+                // 默认右下方，右边不够改左下方，底部不够改上方
+                var x = anchor.minX
+                if x + w > geo.size.width - 12 { x = anchor.maxX - w }
+                x = max(12, min(x, geo.size.width - w - 12))
+                var y = anchor.maxY + 6
+                if y + h > geo.size.height - 12 { y = anchor.minY - h - 6 }
+                y = max(12, y)
+
+                ZStack(alignment: .topLeading) {
+                    Color.black.opacity(0.001)
+                        .ignoresSafeArea()
+                        .onTapGesture { withAnimation(.easeOut(duration: 0.15)) { popup.hide() } }
+                    VStack(spacing: 0) {
+                        ForEach([DayMark.rest, .leave, .holiday], id: \.self) { m in
+                            let disabled = m == .rest && restDisabled
+                            Button {
+                                withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
+                                    store.setMark(m, for: date)
+                                    popup.hide()
+                                }
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: mark == m ? "checkmark.circle.fill" : m.icon)
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(disabled ? Color.gray.opacity(0.5) : m.color)
+                                        .frame(width: 20)
+                                    Text(m.label)
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(disabled ? Color.gray.opacity(0.5) : Color.primary)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 13)
+                                .frame(width: w, height: 40)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(disabled)
+                        }
+                        if mark != nil {
+                            Divider().padding(.horizontal, 12).padding(.vertical, 4)
+                            Button {
+                                withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
+                                    store.setMark(nil, for: date)
+                                    popup.hide()
+                                }
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            } label: {
+                                HStack(spacing: 9) {
+                                    Image(systemName: "xmark.circle")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(.red)
+                                        .frame(width: 20)
+                                    Text("取消标记")
+                                        .font(.system(size: 16))
+                                        .foregroundStyle(.red)
+                                    Spacer(minLength: 0)
+                                }
+                                .padding(.horizontal, 13)
+                                .frame(width: w, height: 40)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding(.vertical, 6)
+                    .frame(width: w)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
+                    .shadow(color: Color.black.opacity(0.16), radius: 16, y: 6)
+                    .offset(x: x, y: y)
+                    .transition(.scale(scale: 0.85, anchor: .topLeading).combined(with: .opacity))
+                }
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(popup.date != nil)
+        .animation(.spring(response: 0.3, dampingFraction: 0.8), value: popup.date)
+    }
+}
+
 // MARK: - 主界面
 
 enum AppTab: String, CaseIterable {
@@ -193,6 +304,7 @@ enum AppTab: String, CaseIterable {
 
 struct ContentView: View {
     @StateObject private var store = AttendanceStore()
+    @StateObject private var popup = MarkPopup()
     @State private var tab: AppTab = .calendar
 
     var body: some View {
@@ -212,7 +324,9 @@ struct ContentView: View {
             tabBar
                 .padding(.horizontal, 24)
                 .padding(.bottom, 10)
+            MarkPopupOverlay(store: store, popup: popup)
         }
+        .environmentObject(popup)
     }
 
     private var background: some View {
@@ -505,7 +619,7 @@ struct CalendarCard: View {
                     Color.clear.frame(height: 42)
                 }
                 ForEach(cycle.days, id: \.self) { day in
-                    DayCell(store: store, date: day, isPaid: store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)))
+                    DayCell(store: store, date: day, cycle: cycle, isPaid: store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)))
                 }
             }
             HStack(spacing: 16) {
@@ -534,8 +648,11 @@ struct CalendarCard: View {
 
 struct DayCell: View {
     @ObservedObject var store: AttendanceStore
+    @EnvironmentObject var popup: MarkPopup
     let date: Date
+    let cycle: Cycle
     var isPaid: Bool = false
+    @State private var frame: CGRect = .zero
 
     private var mark: DayMark? { store.mark(for: date) }
     private var isToday: Bool { Calendar.current.isDateInToday(date) }
@@ -550,28 +667,11 @@ struct DayCell: View {
     private var filled: Bool { mark != nil || isToday }
 
     var body: some View {
-        Menu {
-            ForEach([DayMark.rest, .leave, .holiday], id: \.self) { m in
-                Button {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
-                        store.setMark(m, for: date)
-                    }
-                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-                } label: {
-                    Label(m.label, systemImage: mark == m ? "checkmark.circle.fill" : m.icon)
-                }
+        Button {
+            withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
+                popup.show(date: date, anchor: frame, cycle: cycle)
             }
-            if mark != nil {
-                Divider()
-                Button(role: .destructive) {
-                    withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
-                        store.setMark(nil, for: date)
-                    }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                } label: {
-                    Label("取消标记（正常上班）", systemImage: "xmark.circle")
-                }
-            }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
         } label: {
             ZStack {
                 Circle()
@@ -606,6 +706,11 @@ struct DayCell: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
+        .background(GeometryReader { geo in
+            Color.clear
+                .onAppear { frame = geo.frame(in: .global) }
+                .onChange(of: geo.frame(in: .global)) { _, f in frame = f }
+        })
         .animation(.spring(response: 0.38, dampingFraction: 0.62), value: mark)
         .animation(.spring(response: 0.38, dampingFraction: 0.62), value: isPaid)
     }
@@ -763,6 +868,7 @@ struct CycleDetailView: View {
     @ObservedObject var store: AttendanceStore
     let cycle: Cycle
     @Environment(\.dismiss) private var dismiss
+    @StateObject private var popup = MarkPopup()
 
     private var restCount: Int {
         cycle.days.filter { store.isRest($0) }.count
@@ -803,6 +909,8 @@ struct CycleDetailView: View {
             )
             .ignoresSafeArea()
         )
+        .overlay(MarkPopupOverlay(store: store, popup: popup))
+        .environmentObject(popup)
         .presentationDetents([.large])
         .presentationDragIndicator(.visible)
     }
