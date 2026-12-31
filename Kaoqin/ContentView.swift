@@ -176,6 +176,65 @@ enum CycleMath {
 }
 
 
+
+// MARK: - 通用按压反馈与液态玻璃
+
+/// 全 App 统一按压反馈：按下缩放+变暗，松手弹性恢复
+struct PressableButtonStyle: ButtonStyle {
+    var scale: CGFloat = 0.92
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? scale : 1)
+            .opacity(configuration.isPressed ? 0.72 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.58), value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == PressableButtonStyle {
+    static var pressable: PressableButtonStyle { PressableButtonStyle() }
+    static func pressable(scale: CGFloat) -> PressableButtonStyle { PressableButtonStyle(scale: scale) }
+}
+
+/// 液态玻璃：iOS 26 用系统 glassEffect，低版本毛玻璃+边缘高光兜底
+struct LiquidGlass<S: Shape>: ViewModifier {
+    let shape: S
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content
+                .background(.ultraThinMaterial, in: shape)
+                .overlay(
+                    shape.stroke(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.95), Color.white.opacity(0.25), Color.white.opacity(0.6)],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        ),
+                        lineWidth: 1
+                    )
+                )
+                .overlay(
+                    shape.fill(
+                        LinearGradient(
+                            colors: [Color.white.opacity(0.28), Color.white.opacity(0.04)],
+                            startPoint: .top,
+                            endPoint: .center
+                        )
+                    )
+                    .allowsHitTesting(false)
+                )
+        }
+    }
+}
+
+extension View {
+    func liquidGlass<S: Shape>(in shape: S) -> some View {
+        modifier(LiquidGlass(shape: shape))
+    }
+}
+
 // MARK: - 日期选择弹窗
 
 final class MarkPopup: ObservableObject {
@@ -249,7 +308,7 @@ struct MarkPopupOverlay: View {
                                 .frame(width: w, height: 40)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                             .disabled(disabled)
                         }
                         if mark != nil {
@@ -275,14 +334,13 @@ struct MarkPopupOverlay: View {
                                 .frame(width: w, height: 40)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
+                            .buttonStyle(.pressable)
                         }
                     }
                     .padding(.vertical, 6)
                     .frame(width: w)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
-                    .shadow(color: Color.black.opacity(0.16), radius: 16, y: 6)
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .shadow(color: Color.black.opacity(0.18), radius: 18, y: 7)
                     .offset(x: x, y: y)
                     .transition(.scale(scale: 0.85, anchor: .topLeading).combined(with: .opacity))
                 }
@@ -314,6 +372,8 @@ struct ContentView: View {
     @StateObject private var store = AttendanceStore()
     @StateObject private var popup = MarkPopup()
     @State private var tab: AppTab = .calendar
+    @State private var dockDragX: CGFloat? = nil
+    @State private var dockPressed = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -350,42 +410,89 @@ struct ContentView: View {
         .ignoresSafeArea()
     }
 
-    private var tabBar: some View {
-        HStack(spacing: 0) {
-            ForEach(AppTab.allCases, id: \.self) { t in
-                Button {
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                        tab = t
-                    }
-                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                } label: {
-                    VStack(spacing: 3) {
-                        Image(systemName: t.icon)
-                            .font(.system(size: 20, weight: tab == t ? .semibold : .regular))
-                        Text(t.rawValue)
-                            .font(.system(size: 11, weight: tab == t ? .semibold : .regular))
-                    }
-                    .foregroundStyle(tab == t ? Color.blue : Color.secondary)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background {
-                        if tab == t {
-                            Capsule()
-                                .fill(Color.blue.opacity(0.12))
-                                .matchedGeometryEffect(id: "tabPill", in: tabNamespace)
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(6)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 1))
-        .shadow(color: Color.black.opacity(0.10), radius: 18, y: 6)
+    /// Dock 滑动：手指位置换算成最近的标签序号
+    private func dockIndex(forX x: CGFloat, width: CGFloat) -> Int {
+        let itemW = (width - 12) / 3
+        let idx = Int(((x - 6) / itemW).rounded(.down))
+        return min(max(idx, 0), AppTab.allCases.count - 1)
     }
 
-    @Namespace private var tabNamespace
+    /// Dock 胶囊位置：滑动时跟随手指，松手吸附到选中标签
+    private func dockPillX(width: CGFloat) -> CGFloat {
+        let itemW = (width - 12) / 3
+        if let dragX = dockDragX {
+            return min(max(dragX - itemW / 2, 6), width - 6 - itemW)
+        }
+        let idx = AppTab.allCases.firstIndex(of: tab) ?? 0
+        return 6 + CGFloat(idx) * itemW
+    }
+
+    private func dockActiveIndex(width: CGFloat) -> Int {
+        if let dragX = dockDragX {
+            return dockIndex(forX: dragX, width: width)
+        }
+        return AppTab.allCases.firstIndex(of: tab) ?? 0
+    }
+
+    private var tabBar: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let itemW = (width - 12) / 3
+            let active = dockActiveIndex(width: width)
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(Color.blue.opacity(dockPressed ? 0.26 : 0.16))
+                    .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 1))
+                    .frame(width: itemW, height: 52)
+                    .offset(x: dockPillX(width: width))
+                    .animation(dockDragX == nil ? .spring(response: 0.35, dampingFraction: 0.78) : nil, value: dockPillX(width: width))
+                HStack(spacing: 0) {
+                    ForEach(Array(AppTab.allCases.enumerated()), id: \.element) { index, t in
+                        VStack(spacing: 3) {
+                            Image(systemName: t.icon)
+                                .font(.system(size: 20, weight: active == index ? .semibold : .regular))
+                            Text(t.rawValue)
+                                .font(.system(size: 11, weight: active == index ? .semibold : .regular))
+                        }
+                        .foregroundStyle(active == index ? Color.blue : Color.secondary)
+                        .frame(width: itemW, height: 52)
+                        .scaleEffect(dockPressed && active == index ? 0.88 : 1)
+                        .opacity(dockPressed && active == index ? 0.72 : 1)
+                        .animation(.spring(response: 0.24, dampingFraction: 0.58), value: dockPressed)
+                        .animation(.spring(response: 0.24, dampingFraction: 0.58), value: active)
+                    }
+                }
+                .padding(.horizontal, 6)
+            }
+            .frame(width: width, height: 64)
+            .liquidGlass(in: Capsule())
+            .shadow(color: Color.black.opacity(0.12), radius: 20, y: 7)
+            .scaleEffect(dockPressed ? 0.985 : 1)
+            .animation(.spring(response: 0.24, dampingFraction: 0.6), value: dockPressed)
+            .contentShape(Capsule())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        dockPressed = true
+                        dockDragX = value.location.x
+                    }
+                    .onEnded { value in
+                        let idx = dockIndex(forX: value.location.x, width: width)
+                        let target = AppTab.allCases[idx]
+                        if target != tab {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        }
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.78)) {
+                            tab = target
+                            dockDragX = nil
+                            dockPressed = false
+                        }
+                    }
+            )
+        }
+        .frame(height: 64)
+    }
+
 }
 
 // MARK: - 主页
@@ -607,7 +714,7 @@ struct CalendarCard: View {
                     .background(Color.orange.opacity(0.16), in: Capsule())
                     .overlay(Capsule().stroke(Color.orange.opacity(0.45), lineWidth: 1))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             .sheet(isPresented: $showPaidEditor) {
                 PaidLeaveEditor(store: store, cycle: cycle)
@@ -713,7 +820,7 @@ struct DayCell: View {
             .frame(width: 42, height: 42)
             .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable(scale: 0.88))
         .background(GeometryReader { geo in
             Color.clear
                 .onAppear { frame = geo.frame(in: .global) }
@@ -753,7 +860,7 @@ struct HistoryView: View {
                     } label: {
                         historyCard(cycle: cycle, isCurrent: index == 0)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable(scale: 0.97))
                     .opacity(appeared ? 1 : 0)
                     .offset(y: appeared ? 0 : 24)
                     .animation(.spring(response: 0.55, dampingFraction: 0.85).delay(Double(index) * 0.06), value: appeared)
@@ -903,7 +1010,7 @@ struct CycleDetailView: View {
                             .frame(width: 32, height: 32)
                             .background(Color.gray.opacity(0.14), in: Circle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
                 CalendarCard(store: store, cycle: cycle)
             }
@@ -1034,7 +1141,7 @@ struct PaidLeaveEditor: View {
                         .background(Color.orange.opacity(0.15), in: Circle())
                         .foregroundStyle(.orange)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .disabled(store.paidDays(for: cycle) <= 0)
 
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -1059,7 +1166,7 @@ struct PaidLeaveEditor: View {
                         .background(Color.orange, in: Circle())
                         .foregroundStyle(.white)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
             }
             Text("休息日里最先休的几天会自动标成带薪假（橙色）")
                 .font(.system(size: 12))
@@ -1070,7 +1177,7 @@ struct PaidLeaveEditor: View {
                 .padding(.vertical, 14)
                 .background(Color.orange, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .foregroundStyle(.white)
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
         }
         .padding(24)
     }
