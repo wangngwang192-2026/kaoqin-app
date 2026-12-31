@@ -1,0 +1,22 @@
+name: Build unsigned IPA
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build unsigned IPA
+        run: |
+          set -euo pipefail
+          xcodebuild -project Kaoqin.xcodeproj -scheme Kaoqin -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          APP=$(find build -name 'Kaoqin.app' -path '*Release-iphoneos*' | head -1)
+          echo "APP=$APP"; ls "$APP"
+          rm -rf Payload Kaoqin.ipa; mkdir Payload; cp -R "$APP" Payload/
+          zip -qry Kaoqin.ipa Payload; ls -lh Kaoqin.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Kaoqin-ipa
+          path: Kaoqin.ipa

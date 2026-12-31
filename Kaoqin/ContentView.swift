@@ -1,0 +1,726 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 数据存储
+
+final class AttendanceStore: ObservableObject {
+    @Published var restDays: Set<String> = [] {
+        didSet { save() }
+    }
+    @AppStorage("leaveQuota") var leaveQuota: Int = 4
+    @AppStorage("cycleStartDay") var cycleStartDay: Int = 16
+
+    private let key = "restDays.v1"
+
+    init() {
+        if let data = UserDefaults.standard.data(forKey: key),
+           let arr = try? JSONDecoder().decode([String].self, from: data) {
+            restDays = Set(arr)
+        }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(Array(restDays)) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+
+    func toggle(_ date: Date) {
+        let k = Self.key(for: date)
+        if restDays.contains(k) {
+            restDays.remove(k)
+        } else {
+            restDays.insert(k)
+        }
+    }
+
+    func isRest(_ date: Date) -> Bool {
+        restDays.contains(Self.key(for: date))
+    }
+
+    static func key(for date: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+}
+
+// MARK: - 周期计算
+
+struct Cycle: Identifiable, Hashable {
+    let start: Date
+    let end: Date
+    var id: Date { start }
+
+    var days: [Date] {
+        var result: [Date] = []
+        var d = start
+        let cal = Calendar.current
+        while d <= end {
+            result.append(d)
+            guard let next = cal.date(byAdding: .day, value: 1, to: d) else { break }
+            d = next
+        }
+        return result
+    }
+
+    var title: String {
+        let cal = Calendar.current
+        let s = cal.dateComponents([.month, .day], from: start)
+        let e = cal.dateComponents([.month, .day], from: end)
+        return "\(s.month ?? 0)月\(s.day ?? 0)日 — \(e.month ?? 0)月\(e.day ?? 0)日"
+    }
+}
+
+enum CycleMath {
+    static func cycle(containing date: Date, startDay: Int) -> Cycle {
+        let cal = Calendar.current
+        let day = cal.component(.day, from: date)
+        var comps = cal.dateComponents([.year, .month], from: date)
+        comps.day = startDay
+        var start = cal.date(from: comps) ?? date
+        if day < startDay {
+            start = cal.date(byAdding: .month, value: -1, to: start) ?? start
+        }
+        let nextStart = cal.date(byAdding: .month, value: 1, to: start) ?? start
+        let end = cal.date(byAdding: .day, value: -1, to: nextStart) ?? start
+        return Cycle(start: cal.startOfDay(for: start), end: cal.startOfDay(for: end))
+    }
+
+    static func cycles(back count: Int, from date: Date, startDay: Int) -> [Cycle] {
+        let cal = Calendar.current
+        let current = cycle(containing: date, startDay: startDay)
+        return (0..<count).compactMap { i in
+            guard let s = cal.date(byAdding: .month, value: -i, to: current.start) else { return nil }
+            return cycle(containing: s, startDay: startDay)
+        }
+    }
+}
+
+// MARK: - 主界面
+
+enum AppTab: String, CaseIterable {
+    case calendar = "日历"
+    case history = "历史"
+    case settings = "设置"
+
+    var icon: String {
+        switch self {
+        case .calendar: return "calendar"
+        case .history: return "clock.arrow.circlepath"
+        case .settings: return "gearshape"
+        }
+    }
+}
+
+struct ContentView: View {
+    @StateObject private var store = AttendanceStore()
+    @State private var tab: AppTab = .calendar
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            background
+            Group {
+                switch tab {
+                case .calendar:
+                    HomeView(store: store)
+                case .history:
+                    HistoryView(store: store)
+                case .settings:
+                    SettingsView(store: store)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            tabBar
+                .padding(.horizontal, 24)
+                .padding(.bottom, 10)
+        }
+    }
+
+    private var background: some View {
+        LinearGradient(
+            colors: [
+                Color(red: 0.96, green: 0.98, blue: 0.97),
+                Color(red: 0.93, green: 0.96, blue: 0.99),
+                Color(red: 0.95, green: 0.99, blue: 0.96)
+            ],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        .ignoresSafeArea()
+    }
+
+    private var tabBar: some View {
+        HStack(spacing: 0) {
+            ForEach(AppTab.allCases, id: \.self) { t in
+                Button {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                        tab = t
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: t.icon)
+                            .font(.system(size: 20, weight: tab == t ? .semibold : .regular))
+                        Text(t.rawValue)
+                            .font(.system(size: 11, weight: tab == t ? .semibold : .regular))
+                    }
+                    .foregroundStyle(tab == t ? Color.blue : Color.secondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 9)
+                    .background {
+                        if tab == t {
+                            Capsule()
+                                .fill(Color.blue.opacity(0.12))
+                                .matchedGeometryEffect(id: "tabPill", in: tabNamespace)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(6)
+        .background(.ultraThinMaterial, in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.7), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.10), radius: 18, y: 6)
+    }
+
+    @Namespace private var tabNamespace
+}
+
+// MARK: - 主页
+
+struct HomeView: View {
+    @ObservedObject var store: AttendanceStore
+
+    private var cycle: Cycle {
+        CycleMath.cycle(containing: Date(), startDay: store.cycleStartDay)
+    }
+
+    private var restCount: Int {
+        cycle.days.filter { store.isRest($0) }.count
+    }
+
+    private var elapsedDays: Int {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        return cycle.days.filter { $0 <= today }.count
+    }
+
+    private var attendedCount: Int {
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        return cycle.days.filter { $0 <= today && !store.isRest($0) }.count
+    }
+
+    private var remaining: Int {
+        max(store.leaveQuota - restCount, 0)
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                header
+                leaveCard
+                CalendarCard(store: store, cycle: cycle)
+                HStack(spacing: 14) {
+                    statCard(icon: "person.fill", tint: .green, value: attendedCount, label: "出勤", sub: "已出勤")
+                    statCard(icon: "moon.fill", tint: .blue, value: restCount, label: "休息", sub: "本周期已休")
+                }
+                Color.clear.frame(height: 76)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+        }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("考勤")
+                .font(.system(size: 36, weight: .bold))
+            Text("\(cycle.title) · 本周期")
+                .font(.system(size: 15))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var leaveCard: some View {
+        let quota = max(store.leaveQuota, 1)
+        let fraction = min(Double(restCount) / Double(quota), 1)
+        return HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("本周期假期")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.85))
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("还剩")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text("\(remaining)")
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .contentTransition(.numericText())
+                    Text("天假")
+                        .font(.system(size: 22, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                Text("本周期共 \(store.leaveQuota) 天 · 已休 \(restCount) 天")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.85))
+                    .contentTransition(.numericText())
+            }
+            Spacer()
+            ZStack {
+                Circle()
+                    .stroke(Color.white.opacity(0.30), lineWidth: 10)
+                Circle()
+                    .trim(from: 0, to: fraction)
+                    .stroke(Color.white, style: StrokeStyle(lineWidth: 10, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                    .animation(.spring(response: 0.6, dampingFraction: 0.85), value: fraction)
+                VStack(spacing: 1) {
+                    Text("\(Int((fraction * 100).rounded()))%")
+                        .font(.system(size: 20, weight: .bold, design: .rounded))
+                        .contentTransition(.numericText())
+                    Text("已休 \(restCount)/\(store.leaveQuota) 天")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.white.opacity(0.85))
+                }
+                .foregroundStyle(.white)
+            }
+            .frame(width: 104, height: 104)
+        }
+        .padding(20)
+        .background {
+            ZStack {
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.20, green: 0.85, blue: 0.45),
+                        Color(red: 0.10, green: 0.72, blue: 0.55)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                )
+                Circle()
+                    .fill(Color.white.opacity(0.16))
+                    .frame(width: 170, height: 170)
+                    .offset(x: 150, y: -70)
+                Circle()
+                    .fill(Color.white.opacity(0.10))
+                    .frame(width: 110, height: 110)
+                    .offset(x: 190, y: 60)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .shadow(color: Color.green.opacity(0.35), radius: 18, y: 8)
+        .animation(.spring(response: 0.5, dampingFraction: 0.85), value: remaining)
+    }
+
+    private func statCard(icon: String, tint: Color, value: Int, label: String, sub: String) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(tint)
+                .frame(width: 32, height: 32)
+                .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            HStack(alignment: .firstTextBaseline, spacing: 3) {
+                Text(label)
+                    .font(.system(size: 16, weight: .medium))
+                Text("\(value)")
+                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .contentTransition(.numericText())
+                Text("天")
+                    .font(.system(size: 15))
+                    .foregroundStyle(.secondary)
+            }
+            Text(sub)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(16)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.05), radius: 12, y: 4)
+        .animation(.spring(response: 0.5, dampingFraction: 0.85), value: value)
+    }
+}
+
+// MARK: - 日历卡片
+
+struct CalendarCard: View {
+    @ObservedObject var store: AttendanceStore
+    let cycle: Cycle
+
+    private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
+
+    private var leadingBlanks: Int {
+        // Calendar weekday: 1=周日 ... 7=周六，转换成周一为首列
+        let wd = Calendar.current.component(.weekday, from: cycle.start)
+        return (wd + 5) % 7
+    }
+
+    private var monthTitle: String {
+        let cal = Calendar.current
+        let s = cal.dateComponents([.year, .month], from: cycle.start)
+        let e = cal.dateComponents([.year, .month], from: cycle.end)
+        if s.year == e.year && s.month == e.month {
+            return "\(s.year ?? 0)年\(s.month ?? 0)月"
+        }
+        return "\(s.year ?? 0)年\(s.month ?? 0)月 — \(e.year ?? 0)年\(e.month ?? 0)月"
+    }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text(monthTitle)
+                    .font(.system(size: 16, weight: .semibold))
+                Spacer()
+                Text("共 \(cycle.days.count) 天")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 4) {
+                ForEach(weekdays, id: \.self) { w in
+                    Text(w)
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            LazyVGrid(columns: columns, spacing: 6) {
+                ForEach(0..<leadingBlanks, id: \.self) { _ in
+                    Color.clear.frame(height: 46)
+                }
+                ForEach(cycle.days, id: \.self) { day in
+                    DayCell(store: store, date: day)
+                }
+            }
+            HStack(spacing: 22) {
+                legend(color: .blue, text: "今天")
+                legend(color: .green, text: "休息日")
+                legend(color: Color.gray.opacity(0.35), text: "工作日")
+            }
+            .padding(.top, 2)
+        }
+        .padding(18)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
+        .shadow(color: Color.black.opacity(0.05), radius: 14, y: 5)
+    }
+
+    private func legend(color: Color, text: String) -> some View {
+        HStack(spacing: 5) {
+            Circle().fill(color).frame(width: 8, height: 8)
+            Text(text)
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+struct DayCell: View {
+    @ObservedObject var store: AttendanceStore
+    let date: Date
+
+    private var isRest: Bool { store.isRest(date) }
+    private var isToday: Bool { Calendar.current.isDateInToday(date) }
+    private var dayNumber: Int { Calendar.current.component(.day, from: date) }
+    private var isMonthStart: Bool { dayNumber == 1 }
+
+    var body: some View {
+        Button {
+            withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
+                store.toggle(date)
+            }
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        } label: {
+            ZStack {
+                Circle()
+                    .fill(isToday && !isRest ? Color.blue : Color.green)
+                    .opacity(isRest || isToday ? 1 : 0)
+                    .scaleEffect(isRest || isToday ? 1 : 0.4)
+                VStack(spacing: 0) {
+                    if isMonthStart {
+                        Text("\(Calendar.current.component(.month, from: date))月")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(isRest || isToday ? .white.opacity(0.9) : .blue)
+                    }
+                    Text("\(dayNumber)")
+                        .font(.system(size: 17, weight: isToday ? .bold : .regular, design: .rounded))
+                        .foregroundStyle(isRest || isToday ? .white : .primary)
+                    if isRest {
+                        Text("休")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                    } else if isToday {
+                        Text("今天")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.95))
+                    }
+                }
+            }
+            .frame(width: 46, height: 46)
+            .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .animation(.spring(response: 0.38, dampingFraction: 0.62), value: isRest)
+    }
+}
+
+// MARK: - 历史页
+
+struct HistoryView: View {
+    @ObservedObject var store: AttendanceStore
+    @State private var appeared = false
+    @State private var selected: Cycle?
+
+    private var cycles: [Cycle] {
+        CycleMath.cycles(back: 12, from: Date(), startDay: store.cycleStartDay)
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("历史")
+                        .font(.system(size: 36, weight: .bold))
+                    Text("每个周期的出勤与休息")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.bottom, 4)
+
+                ForEach(Array(cycles.enumerated()), id: \.element.id) { index, cycle in
+                    Button {
+                        selected = cycle
+                    } label: {
+                        historyCard(cycle: cycle, isCurrent: index == 0)
+                    }
+                    .buttonStyle(.plain)
+                    .opacity(appeared ? 1 : 0)
+                    .offset(y: appeared ? 0 : 24)
+                    .animation(.spring(response: 0.55, dampingFraction: 0.85).delay(Double(index) * 0.06), value: appeared)
+                }
+                Color.clear.frame(height: 76)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+        }
+        .onAppear { appeared = true }
+        .sheet(item: $selected) { cycle in
+            CycleDetailView(store: store, cycle: cycle)
+        }
+    }
+
+    private func historyCard(cycle: Cycle, isCurrent: Bool) -> some View {
+        let rest = cycle.days.filter { store.isRest($0) }.count
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        let attended = cycle.days.filter { $0 <= today && !store.isRest($0) }.count
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(cycle.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.primary)
+                Spacer()
+                if isCurrent {
+                    Text("当前周期")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.green, in: Capsule())
+                } else {
+                    Text("已完成")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(Color.gray.opacity(0.12), in: Capsule())
+                }
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 16) {
+                HStack(spacing: 5) {
+                    Circle().fill(Color.green).frame(width: 8, height: 8)
+                    Text("出勤")
+                        .foregroundStyle(.secondary)
+                    Text("\(attended) 天")
+                        .fontWeight(.semibold)
+                }
+                HStack(spacing: 5) {
+                    Circle().fill(Color.blue).frame(width: 8, height: 8)
+                    Text("休息")
+                        .foregroundStyle(.secondary)
+                    Text("\(rest) 天")
+                        .fontWeight(.semibold)
+                }
+                Spacer()
+                if isCurrent {
+                    Text("还剩 \(max(store.leaveQuota - rest, 0)) 天假")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.green)
+                }
+            }
+            .font(.system(size: 15))
+            HStack(spacing: 4) {
+                ForEach(cycle.days, id: \.self) { day in
+                    Circle()
+                        .fill(store.isRest(day) ? Color.green : Color.gray.opacity(0.25))
+                        .frame(width: store.isRest(day) ? 9 : 6, height: store.isRest(day) ? 9 : 6)
+                }
+                Spacer()
+                Text("休息分布")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(18)
+        .background {
+            if isCurrent {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(Color.green.opacity(0.12))
+            } else {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(.ultraThinMaterial)
+            }
+        }
+        .overlay(
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
+                .stroke(isCurrent ? Color.green.opacity(0.55) : Color.white.opacity(0.7), lineWidth: isCurrent ? 1.5 : 1)
+        )
+        .shadow(color: Color.black.opacity(0.05), radius: 12, y: 4)
+    }
+}
+
+struct CycleDetailView: View {
+    @ObservedObject var store: AttendanceStore
+    let cycle: Cycle
+    @Environment(\.dismiss) private var dismiss
+
+    private var restCount: Int {
+        cycle.days.filter { store.isRest($0) }.count
+    }
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(cycle.title)
+                            .font(.system(size: 26, weight: .bold))
+                        Text("休息 \(restCount) 天 · 点日期可修改")
+                            .font(.system(size: 14))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button {
+                        dismiss()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 32, height: 32)
+                            .background(Color.gray.opacity(0.14), in: Circle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                CalendarCard(store: store, cycle: cycle)
+            }
+            .padding(20)
+        }
+        .background(
+            LinearGradient(
+                colors: [Color(red: 0.96, green: 0.98, blue: 0.97), Color(red: 0.94, green: 0.97, blue: 0.99)],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+        )
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+    }
+}
+
+// MARK: - 设置页
+
+struct SettingsView: View {
+    @ObservedObject var store: AttendanceStore
+
+    var body: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("设置")
+                        .font(.system(size: 36, weight: .bold))
+                    Text("假期额度和周期")
+                        .font(.system(size: 15))
+                        .foregroundStyle(.secondary)
+                }
+
+                VStack(spacing: 0) {
+                    settingRow(
+                        icon: "leaf.fill",
+                        tint: .green,
+                        title: "每月假期额度",
+                        subtitle: "每个周期可以休的天数",
+                        value: "\(store.leaveQuota) 天",
+                        binding: $store.leaveQuota,
+                        range: 0...15
+                    )
+                    Divider().padding(.leading, 62)
+                    settingRow(
+                        icon: "calendar.badge.clock",
+                        tint: .blue,
+                        title: "周期起始日",
+                        subtitle: "每月几号开始算新周期",
+                        value: "\(store.cycleStartDay) 号",
+                        binding: $store.cycleStartDay,
+                        range: 1...28
+                    )
+                }
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.05), radius: 12, y: 4)
+
+                Text("当前周期：\(CycleMath.cycle(containing: Date(), startDay: store.cycleStartDay).title)")
+                    .font(.system(size: 14))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6)
+
+                Color.clear.frame(height: 76)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 14)
+        }
+    }
+
+    private func settingRow(icon: String, tint: Color, title: String, subtitle: String, value: String, binding: Binding<Int>, range: ClosedRange<Int>) -> some View {
+        HStack(spacing: 14) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 36, height: 36)
+                .background(tint, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 16, weight: .medium))
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            Text(value)
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .contentTransition(.numericText())
+                .animation(.spring(response: 0.4, dampingFraction: 0.85), value: value)
+            Stepper("", value: binding, in: range)
+                .labelsHidden()
+                .onChange(of: binding.wrappedValue) { _, _ in
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                }
+        }
+        .padding(16)
+    }
+}

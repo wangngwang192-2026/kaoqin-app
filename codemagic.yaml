@@ -1,0 +1,18 @@
+workflows:
+  ios-unsigned:
+    name: Kaoqin unsigned IPA
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Build unsigned IPA
+        script: |
+          set -euo pipefail
+          xcodebuild -project Kaoqin.xcodeproj -scheme Kaoqin -configuration Release -sdk iphoneos -derivedDataPath build CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+          APP=$(find build -name 'Kaoqin.app' -path '*Release-iphoneos*' | head -1)
+          echo "APP=$APP"; ls "$APP" | head -20
+          rm -rf Payload Kaoqin.ipa; mkdir Payload; cp -R "$APP" Payload/
+          zip -qry Kaoqin.ipa Payload; ls -lh Kaoqin.ipa
+    artifacts:
+      - Kaoqin.ipa
