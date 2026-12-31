@@ -181,12 +181,36 @@ enum CycleMath {
 
 /// 全 App 统一按压反馈：按下缩放+变暗，松手弹性恢复
 struct PressableButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.92
+    var scale: CGFloat = 0.90
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
-            .opacity(configuration.isPressed ? 0.72 : 1)
-            .animation(.spring(response: 0.24, dampingFraction: 0.58), value: configuration.isPressed)
+            .opacity(configuration.isPressed ? 0.55 : 1)
+            .brightness(configuration.isPressed ? -0.08 : 0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.55), value: configuration.isPressed)
+    }
+}
+
+/// 自管按压状态：ScrollView 会延迟 Button 的 isPressed，快速点按时动画还没出来就松手了。
+/// 用 minimumDistance 0 的 simultaneousGesture 在手指落下瞬间就触发，明显可见。
+struct PressFeedback<S: Shape>: ViewModifier {
+    let shape: S
+    var scale: CGFloat = 0.90
+    @State private var pressed = false
+    func body(content: Content) -> some View {
+        content
+            .background(shape.fill(Color.primary.opacity(pressed ? 0.16 : 0)))
+            .scaleEffect(pressed ? scale : 1)
+            .opacity(pressed ? 0.72 : 1)
+            .brightness(pressed ? -0.06 : 0)
+            .animation(.spring(response: 0.22, dampingFraction: 0.55), value: pressed)
+            .simultaneousGesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { _ in
+                        if !pressed { pressed = true }
+                    }
+                    .onEnded { _ in pressed = false }
+            )
     }
 }
 
@@ -203,13 +227,13 @@ struct LiquidGlass<S: Shape>: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
             if interactive {
-                content.glassEffect(.regular.interactive(), in: shape)
+                content.glassEffect(.clear.interactive(), in: shape)
             } else {
-                content.glassEffect(.regular, in: shape)
+                content.glassEffect(.clear, in: shape)
             }
         } else {
             content
-                .background(.ultraThinMaterial, in: shape)
+                .background(Color.white.opacity(0.12), in: shape)
                 .overlay(
                     shape.stroke(
                         LinearGradient(
@@ -223,7 +247,7 @@ struct LiquidGlass<S: Shape>: ViewModifier {
                 .overlay(
                     shape.fill(
                         LinearGradient(
-                            colors: [Color.white.opacity(0.28), Color.white.opacity(0.04)],
+                            colors: [Color.white.opacity(0.16), Color.white.opacity(0.02)],
                             startPoint: .top,
                             endPoint: .center
                         )
@@ -237,6 +261,11 @@ struct LiquidGlass<S: Shape>: ViewModifier {
 extension View {
     func liquidGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
         modifier(LiquidGlass(shape: shape, interactive: interactive))
+    }
+
+    /// 明显按压反馈（自管 pressed，落指即触发）
+    func pressFeedback<S: Shape>(in shape: S, scale: CGFloat = 0.90) -> some View {
+        modifier(PressFeedback(shape: shape, scale: scale))
     }
 
     /// 玻璃边缘高光+顶部反光+底部折射 tint，叠在玻璃体上增强质感
@@ -256,7 +285,7 @@ extension View {
             .overlay(
                 shape.fill(
                     LinearGradient(
-                        colors: [Color.white.opacity(0.38), Color.white.opacity(0.05), Color.clear, Color.blue.opacity(0.07)],
+                        colors: [Color.white.opacity(0.20), Color.white.opacity(0.02), Color.clear, Color.blue.opacity(0.04)],
                         startPoint: .top,
                         endPoint: .bottom
                     )
@@ -339,7 +368,8 @@ struct MarkPopupOverlay: View {
                                 .frame(width: w, height: 40)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.pressable)
+                            .buttonStyle(.plain)
+                .pressFeedback(in: RoundedRectangle(cornerRadius: 14, style: .continuous), scale: 0.90)
                             .disabled(disabled)
                         }
                         if mark != nil {
@@ -365,12 +395,14 @@ struct MarkPopupOverlay: View {
                                 .frame(width: w, height: 40)
                                 .contentShape(Rectangle())
                             }
-                            .buttonStyle(.pressable)
+                            .buttonStyle(.plain)
+                .pressFeedback(in: RoundedRectangle(cornerRadius: 14, style: .continuous), scale: 0.90)
                         }
                     }
                     .padding(.vertical, 6)
                     .frame(width: w)
-                    .liquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .liquidGlass(in: RoundedRectangle(cornerRadius: 18, style: .continuous), interactive: true)
+                    .glassRim(in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                     .shadow(color: Color.black.opacity(0.18), radius: 18, y: 7)
                     .offset(x: x, y: y)
                     .transition(.scale(scale: 0.85, anchor: .topLeading).combined(with: .opacity))
@@ -478,7 +510,7 @@ struct ContentView: View {
                     .glassRim(in: Capsule())
                     .shadow(color: Color.black.opacity(0.14), radius: 20, y: 7)
                 // 选中胶囊：比 Dock 略高放大凸出，玻璃质感+边缘高光，滑动时跟手放大
-                Color.blue.opacity(dockPressed ? 0.10 : 0.05)
+                Color.blue.opacity(dockPressed ? 0.16 : 0.04)
                     .frame(width: itemW + 4, height: 72)
                     .liquidGlass(in: Capsule(), interactive: true)
                     .glassRim(in: Capsule())
@@ -497,8 +529,8 @@ struct ContentView: View {
                         }
                         .foregroundStyle(active == index ? Color.blue : Color.secondary)
                         .frame(width: itemW, height: 52)
-                        .scaleEffect(dockPressed && active == index ? 1.1 : 1)
-                        .opacity(dockPressed && active != index ? 0.72 : 1)
+                        .scaleEffect(dockPressed && active == index ? 1.18 : 1)
+                        .opacity(dockPressed && active != index ? 0.5 : 1)
                         .animation(.spring(response: 0.24, dampingFraction: 0.58), value: dockPressed)
                         .animation(.spring(response: 0.24, dampingFraction: 0.58), value: active)
                     }
@@ -506,7 +538,7 @@ struct ContentView: View {
                 .padding(.horizontal, 6)
             }
             .frame(width: width, height: 64)
-            .scaleEffect(dockPressed ? 0.985 : 1)
+            .scaleEffect(dockPressed ? 0.97 : 1)
             .animation(.spring(response: 0.24, dampingFraction: 0.6), value: dockPressed)
             .contentShape(Capsule())
             .gesture(
@@ -692,8 +724,8 @@ struct HomeView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(11)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .glassRim(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .shadow(color: Color.black.opacity(0.05), radius: 12, y: 4)
         .animation(.spring(response: 0.5, dampingFraction: 0.85), value: value)
     }
@@ -755,7 +787,8 @@ struct CalendarCard: View {
                     .background(Color.orange.opacity(0.16), in: Capsule())
                     .overlay(Capsule().stroke(Color.orange.opacity(0.45), lineWidth: 1))
                 }
-                .buttonStyle(.pressable)
+                .buttonStyle(.plain)
+                .pressFeedback(in: RoundedRectangle(cornerRadius: 14, style: .continuous), scale: 0.90)
             }
             .sheet(isPresented: $showPaidEditor) {
                 PaidLeaveEditor(store: store, cycle: cycle)
@@ -787,8 +820,8 @@ struct CalendarCard: View {
             .padding(.top, 0)
         }
         .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
+        .liquidGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .glassRim(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .shadow(color: Color.black.opacity(0.05), radius: 14, y: 5)
     }
 
@@ -861,7 +894,8 @@ struct DayCell: View {
             .frame(width: 40, height: 40)
             .contentShape(Circle())
         }
-        .buttonStyle(.pressable(scale: 0.88))
+        .buttonStyle(.plain)
+        .pressFeedback(in: Circle(), scale: 0.86)
         .background(GeometryReader { geo in
             Color.clear
                 .onAppear { frame = geo.frame(in: .global) }
@@ -901,7 +935,8 @@ struct HistoryView: View {
                     } label: {
                         historyCard(cycle: cycle, isCurrent: index == 0)
                     }
-                    .buttonStyle(.pressable(scale: 0.97))
+                    .buttonStyle(.plain)
+                    .pressFeedback(in: RoundedRectangle(cornerRadius: 24, style: .continuous), scale: 0.96)
                     .opacity(appeared ? 1 : 0)
                     .offset(y: appeared ? 0 : 24)
                     .animation(.spring(response: 0.55, dampingFraction: 0.85).delay(Double(index) * 0.06), value: appeared)
@@ -1009,7 +1044,7 @@ struct HistoryView: View {
                     .fill(Color.green.opacity(0.12))
             } else {
                 RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(.ultraThinMaterial)
+                    .fill(Color.white.opacity(0.18))
             }
         }
         .overlay(
@@ -1051,7 +1086,8 @@ struct CycleDetailView: View {
                             .frame(width: 32, height: 32)
                             .background(Color.gray.opacity(0.14), in: Circle())
                     }
-                    .buttonStyle(.pressable)
+                    .buttonStyle(.plain)
+                .pressFeedback(in: RoundedRectangle(cornerRadius: 14, style: .continuous), scale: 0.90)
                 }
                 CalendarCard(store: store, cycle: cycle)
             }
@@ -1109,8 +1145,8 @@ struct SettingsView: View {
                         range: 1...28
                     )
                 }
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
+                .liquidGlass(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
+                .glassRim(in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                 .shadow(color: Color.black.opacity(0.05), radius: 12, y: 4)
 
                 Text("当前周期：\(CycleMath.cycle(containing: Date(), startDay: store.cycleStartDay).title)")
@@ -1144,11 +1180,34 @@ struct SettingsView: View {
                 .font(.system(size: 16, weight: .semibold, design: .rounded))
                 .contentTransition(.numericText())
                 .animation(.spring(response: 0.4, dampingFraction: 0.85), value: value)
-            Stepper("", value: binding, in: range)
-                .labelsHidden()
-                .onChange(of: binding.wrappedValue) { _, _ in
+            HStack(spacing: 8) {
+                Button {
+                    binding.wrappedValue = max(range.lowerBound, binding.wrappedValue - 1)
                     UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(width: 34, height: 34)
+                        .background(Color.gray.opacity(0.14), in: Circle())
+                        .foregroundStyle(.primary)
+                        .contentShape(Circle())
                 }
+                .buttonStyle(.plain)
+                .pressFeedback(in: Circle(), scale: 0.84)
+                Button {
+                    binding.wrappedValue = min(range.upperBound, binding.wrappedValue + 1)
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .bold))
+                        .frame(width: 34, height: 34)
+                        .background(tint.opacity(0.16), in: Circle())
+                        .foregroundStyle(tint)
+                        .contentShape(Circle())
+                }
+                .buttonStyle(.plain)
+                .pressFeedback(in: Circle(), scale: 0.84)
+            }
         }
         .padding(16)
     }
@@ -1182,7 +1241,8 @@ struct PaidLeaveEditor: View {
                         .background(Color.orange.opacity(0.15), in: Circle())
                         .foregroundStyle(.orange)
                 }
-                .buttonStyle(.pressable)
+                .buttonStyle(.plain)
+                .pressFeedback(in: RoundedRectangle(cornerRadius: 14, style: .continuous), scale: 0.90)
                 .disabled(store.paidDays(for: cycle) <= 0)
 
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
@@ -1207,7 +1267,8 @@ struct PaidLeaveEditor: View {
                         .background(Color.orange, in: Circle())
                         .foregroundStyle(.white)
                 }
-                .buttonStyle(.pressable)
+                .buttonStyle(.plain)
+                .pressFeedback(in: RoundedRectangle(cornerRadius: 14, style: .continuous), scale: 0.90)
             }
             Text("休息日里最先休的几天会自动标成带薪假（橙色）")
                 .font(.system(size: 12))
@@ -1218,7 +1279,8 @@ struct PaidLeaveEditor: View {
                 .padding(.vertical, 14)
                 .background(Color.orange, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .foregroundStyle(.white)
-                .buttonStyle(.pressable)
+                .buttonStyle(.plain)
+                .pressFeedback(in: RoundedRectangle(cornerRadius: 14, style: .continuous), scale: 0.90)
         }
         .padding(24)
     }
