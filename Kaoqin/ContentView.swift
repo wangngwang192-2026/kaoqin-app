@@ -7,16 +7,46 @@ final class AttendanceStore: ObservableObject {
     @Published var restDays: Set<String> = [] {
         didSet { save() }
     }
+    @Published var paidLeave: [String: Int] = [:] {
+        didSet { savePaid() }
+    }
     @AppStorage("leaveQuota") var leaveQuota: Int = 4
     @AppStorage("cycleStartDay") var cycleStartDay: Int = 16
 
     private let key = "restDays.v1"
+    private let paidKey = "paidLeave.v1"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
            let arr = try? JSONDecoder().decode([String].self, from: data) {
             restDays = Set(arr)
         }
+        if let data = UserDefaults.standard.data(forKey: paidKey),
+           let dict = try? JSONDecoder().decode([String: Int].self, from: data) {
+            paidLeave = dict
+        }
+    }
+
+    private func savePaid() {
+        if let data = try? JSONEncoder().encode(paidLeave) {
+            UserDefaults.standard.set(data, forKey: paidKey)
+        }
+    }
+
+    func paidDays(for cycle: Cycle) -> Int {
+        paidLeave[Self.key(for: cycle.start)] ?? 0
+    }
+
+    func setPaidDays(_ days: Int, for cycle: Cycle) {
+        paidLeave[Self.key(for: cycle.start)] = max(days, 0)
+    }
+
+    /// 本周期按日期先后，前 N 个休息日算带薪假
+    func paidRestKeys(for cycle: Cycle) -> Set<String> {
+        let n = paidDays(for: cycle)
+        guard n > 0 else { return [] }
+        let rests = cycle.days.filter { isRest($0) }
+        return Set(rests.prefix(n).map { Self.key(for: $0) })
     }
 
     private func save() {
@@ -212,9 +242,10 @@ struct HomeView: View {
         return cycle.days.filter { $0 <= today && !store.isRest($0) }.count
     }
 
-    private var remaining: Int {
-        max(store.leaveQuota - restCount, 0)
-    }
+    private var paidCount: Int { store.paidDays(for: cycle) }
+    private var totalQuota: Int { store.leaveQuota + paidCount }
+    /// 负数 = 多休
+    private var remaining: Int { totalQuota - restCount }
 
     var body: some View {
         ScrollView(showsIndicators: false) {
@@ -244,7 +275,8 @@ struct HomeView: View {
     }
 
     private var leaveCard: some View {
-        let quota = max(store.leaveQuota, 1)
+        let overRested = remaining < 0
+        let quota = max(totalQuota, 1)
         let fraction = min(Double(restCount) / Double(quota), 1)
         return HStack(alignment: .center, spacing: 16) {
             VStack(alignment: .leading, spacing: 6) {
@@ -252,16 +284,18 @@ struct HomeView: View {
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(.white.opacity(0.85))
                 HStack(alignment: .firstTextBaseline, spacing: 4) {
-                    Text("还剩")
+                    Text(overRested ? "多休" : "还剩")
                         .font(.system(size: 22, weight: .semibold))
-                    Text("\(remaining)")
+                    Text("\(abs(remaining))")
                         .font(.system(size: 44, weight: .bold, design: .rounded))
                         .contentTransition(.numericText())
                     Text("天假")
                         .font(.system(size: 22, weight: .semibold))
                 }
                 .foregroundStyle(.white)
-                Text("本周期共 \(store.leaveQuota) 天 · 已休 \(restCount) 天")
+                Text(paidCount > 0
+                     ? "额度 \(store.leaveQuota) 天 + 带薪假 \(paidCount) 天 · 已休 \(restCount) 天"
+                     : "本周期共 \(store.leaveQuota) 天 · 已休 \(restCount) 天")
                     .font(.system(size: 13))
                     .foregroundStyle(.white.opacity(0.85))
                     .contentTransition(.numericText())
@@ -279,7 +313,7 @@ struct HomeView: View {
                     Text("\(Int((fraction * 100).rounded()))%")
                         .font(.system(size: 20, weight: .bold, design: .rounded))
                         .contentTransition(.numericText())
-                    Text("已休 \(restCount)/\(store.leaveQuota) 天")
+                    Text("已休 \(restCount)/\(totalQuota) 天")
                         .font(.system(size: 11))
                         .foregroundStyle(.white.opacity(0.85))
                 }
@@ -291,10 +325,9 @@ struct HomeView: View {
         .background {
             ZStack {
                 LinearGradient(
-                    colors: [
-                        Color(red: 0.20, green: 0.85, blue: 0.45),
-                        Color(red: 0.10, green: 0.72, blue: 0.55)
-                    ],
+                    colors: overRested
+                        ? [Color(red: 0.98, green: 0.45, blue: 0.25), Color(red: 0.92, green: 0.28, blue: 0.30)]
+                        : [Color(red: 0.20, green: 0.85, blue: 0.45), Color(red: 0.10, green: 0.72, blue: 0.55)],
                     startPoint: .topLeading,
                     endPoint: .bottomTrailing
                 )
@@ -309,7 +342,7 @@ struct HomeView: View {
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .shadow(color: Color.green.opacity(0.35), radius: 18, y: 8)
+        .shadow(color: (overRested ? Color.red : Color.green).opacity(0.35), radius: 18, y: 8)
         .animation(.spring(response: 0.5, dampingFraction: 0.85), value: remaining)
     }
 
@@ -348,6 +381,7 @@ struct HomeView: View {
 struct CalendarCard: View {
     @ObservedObject var store: AttendanceStore
     let cycle: Cycle
+    @State private var showPaidEditor = false
 
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
     private let columns = Array(repeating: GridItem(.flexible(), spacing: 4), count: 7)
@@ -377,6 +411,31 @@ struct CalendarCard: View {
                 Text("共 \(cycle.days.count) 天")
                     .font(.system(size: 13))
                     .foregroundStyle(.secondary)
+                Button {
+                    showPaidEditor = true
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "yensign.circle.fill")
+                            .font(.system(size: 12))
+                        Text("本月带薪假")
+                            .font(.system(size: 12, weight: .medium))
+                        Text("\(store.paidDays(for: cycle)) 天")
+                            .font(.system(size: 13, weight: .bold, design: .rounded))
+                            .contentTransition(.numericText())
+                    }
+                    .foregroundStyle(Color(red: 0.72, green: 0.48, blue: 0.05))
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(Color.orange.opacity(0.16), in: Capsule())
+                    .overlay(Capsule().stroke(Color.orange.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+            }
+            .sheet(isPresented: $showPaidEditor) {
+                PaidLeaveEditor(store: store, cycle: cycle)
+                    .presentationDetents([.height(280)])
+                    .presentationDragIndicator(.visible)
             }
             HStack(spacing: 4) {
                 ForEach(weekdays, id: \.self) { w in
@@ -391,12 +450,13 @@ struct CalendarCard: View {
                     Color.clear.frame(height: 46)
                 }
                 ForEach(cycle.days, id: \.self) { day in
-                    DayCell(store: store, date: day)
+                    DayCell(store: store, date: day, isPaid: store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)))
                 }
             }
             HStack(spacing: 22) {
                 legend(color: .blue, text: "今天")
                 legend(color: .green, text: "休息日")
+                legend(color: .orange, text: "带薪假")
                 legend(color: Color.gray.opacity(0.35), text: "工作日")
             }
             .padding(.top, 2)
@@ -420,6 +480,7 @@ struct CalendarCard: View {
 struct DayCell: View {
     @ObservedObject var store: AttendanceStore
     let date: Date
+    var isPaid: Bool = false
 
     private var isRest: Bool { store.isRest(date) }
     private var isToday: Bool { Calendar.current.isDateInToday(date) }
@@ -435,7 +496,7 @@ struct DayCell: View {
         } label: {
             ZStack {
                 Circle()
-                    .fill(isToday && !isRest ? Color.blue : Color.green)
+                    .fill(isRest && isPaid ? Color.orange : (isToday && !isRest ? Color.blue : Color.green))
                     .opacity(isRest || isToday ? 1 : 0)
                     .scaleEffect(isRest || isToday ? 1 : 0.4)
                 VStack(spacing: 0) {
@@ -447,7 +508,11 @@ struct DayCell: View {
                     Text("\(dayNumber)")
                         .font(.system(size: 17, weight: isToday ? .bold : .regular, design: .rounded))
                         .foregroundStyle(isRest || isToday ? .white : .primary)
-                    if isRest {
+                    if isRest && isPaid {
+                        Text("薪")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white.opacity(0.95))
+                    } else if isRest {
                         Text("休")
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.95))
@@ -516,6 +581,7 @@ struct HistoryView: View {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
         let attended = cycle.days.filter { $0 <= today && !store.isRest($0) }.count
+        let remain = store.leaveQuota + store.paidDays(for: cycle) - rest
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(cycle.title)
@@ -557,17 +623,15 @@ struct HistoryView: View {
                         .fontWeight(.semibold)
                 }
                 Spacer()
-                if isCurrent {
-                    Text("还剩 \(max(store.leaveQuota - rest, 0)) 天假")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.green)
-                }
+                Text(remain < 0 ? "多休 \(-remain) 天" : "还剩 \(remain) 天假")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(remain < 0 ? .red : .green)
             }
             .font(.system(size: 15))
             HStack(spacing: 4) {
                 ForEach(cycle.days, id: \.self) { day in
                     Circle()
-                        .fill(store.isRest(day) ? Color.green : Color.gray.opacity(0.25))
+                        .fill(store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)) ? Color.orange : (store.isRest(day) ? Color.green : Color.gray.opacity(0.25)))
                         .frame(width: store.isRest(day) ? 9 : 6, height: store.isRest(day) ? 9 : 6)
                 }
                 Spacer()
@@ -722,5 +786,75 @@ struct SettingsView: View {
                 }
         }
         .padding(16)
+    }
+}
+
+
+struct PaidLeaveEditor: View {
+    @ObservedObject var store: AttendanceStore
+    let cycle: Cycle
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 4) {
+                Text("本月带薪假")
+                    .font(.system(size: 20, weight: .bold))
+                Text("\(cycle.title) · 计入可休额度")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+            }
+            HStack(spacing: 28) {
+                Button {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                        store.setPaidDays(store.paidDays(for: cycle) - 1, for: cycle)
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: "minus")
+                        .font(.system(size: 20, weight: .bold))
+                        .frame(width: 52, height: 52)
+                        .background(Color.orange.opacity(0.15), in: Circle())
+                        .foregroundStyle(.orange)
+                }
+                .buttonStyle(.plain)
+                .disabled(store.paidDays(for: cycle) <= 0)
+
+                HStack(alignment: .firstTextBaseline, spacing: 4) {
+                    Text("\(store.paidDays(for: cycle))")
+                        .font(.system(size: 56, weight: .bold, design: .rounded))
+                        .contentTransition(.numericText())
+                    Text("天")
+                        .font(.system(size: 20, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(minWidth: 110)
+
+                Button {
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                        store.setPaidDays(min(store.paidDays(for: cycle) + 1, 31), for: cycle)
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 20, weight: .bold))
+                        .frame(width: 52, height: 52)
+                        .background(Color.orange, in: Circle())
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+            Text("休息日里最先休的几天会自动标成带薪假（橙色）")
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+            Button("完成") { dismiss() }
+                .font(.system(size: 17, weight: .semibold))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .background(Color.orange, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .foregroundStyle(.white)
+                .buttonStyle(.plain)
+        }
+        .padding(24)
     }
 }
