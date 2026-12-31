@@ -300,7 +300,7 @@ struct HomeView: View {
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 12) {
                 header
                 leaveCard
                 CalendarCard(store: store, cycle: cycle)
@@ -312,17 +312,17 @@ struct HomeView: View {
                     statCard(icon: "person.crop.circle.badge.exclamationmark", tint: .red, value: leaveCount, label: "请假", sub: "不扣额度")
                     statCard(icon: "party.popper.fill", tint: .blue, value: holidayCount, label: "放假", sub: "不扣额度")
                 }
-                Color.clear.frame(height: 76)
+                Color.clear.frame(height: 84)
             }
             .padding(.horizontal, 20)
-            .padding(.top, 14)
+            .padding(.top, 10)
         }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("考勤")
-                .font(.system(size: 36, weight: .bold))
+                .font(.system(size: 32, weight: .bold))
             Text("\(cycle.title) · 本周期")
                 .font(.system(size: 15))
                 .foregroundStyle(.secondary)
@@ -342,7 +342,7 @@ struct HomeView: View {
                     Text(overRested ? "多休" : "还剩")
                         .font(.system(size: 22, weight: .semibold))
                     Text("\(abs(remaining))")
-                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .font(.system(size: 40, weight: .bold, design: .rounded))
                         .contentTransition(.numericText())
                     Text("天假")
                         .font(.system(size: 22, weight: .semibold))
@@ -374,9 +374,9 @@ struct HomeView: View {
                 }
                 .foregroundStyle(.white)
             }
-            .frame(width: 104, height: 104)
+            .frame(width: 92, height: 92)
         }
-        .padding(20)
+        .padding(16)
         .background {
             ZStack {
                 LinearGradient(
@@ -402,7 +402,7 @@ struct HomeView: View {
     }
 
     private func statCard(icon: String, tint: Color, value: Int, label: String, sub: String) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 6) {
             Image(systemName: icon)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(tint)
@@ -412,7 +412,7 @@ struct HomeView: View {
                 Text(label)
                     .font(.system(size: 16, weight: .medium))
                 Text("\(value)")
-                    .font(.system(size: 30, weight: .bold, design: .rounded))
+                    .font(.system(size: 27, weight: .bold, design: .rounded))
                     .contentTransition(.numericText())
                 Text("天")
                     .font(.system(size: 15))
@@ -423,7 +423,7 @@ struct HomeView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(16)
+        .padding(13)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
         .shadow(color: Color.black.opacity(0.05), radius: 12, y: 4)
@@ -458,7 +458,7 @@ struct CalendarCard: View {
     }
 
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 9) {
             HStack {
                 Text(monthTitle)
                     .font(.system(size: 16, weight: .semibold))
@@ -500,9 +500,9 @@ struct CalendarCard: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            LazyVGrid(columns: columns, spacing: 6) {
+            LazyVGrid(columns: columns, spacing: 4) {
                 ForEach(0..<leadingBlanks, id: \.self) { _ in
-                    Color.clear.frame(height: 46)
+                    Color.clear.frame(height: 42)
                 }
                 ForEach(cycle.days, id: \.self) { day in
                     DayCell(store: store, date: day, isPaid: store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)))
@@ -516,7 +516,7 @@ struct CalendarCard: View {
             }
             .padding(.top, 2)
         }
-        .padding(18)
+        .padding(14)
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.7), lineWidth: 1))
         .shadow(color: Color.black.opacity(0.05), radius: 14, y: 5)
@@ -602,7 +602,7 @@ struct DayCell: View {
                     }
                 }
             }
-            .frame(width: 46, height: 46)
+            .frame(width: 42, height: 42)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
