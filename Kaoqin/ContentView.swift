@@ -198,10 +198,15 @@ extension ButtonStyle where Self == PressableButtonStyle {
 /// 液态玻璃：iOS 26 用系统 glassEffect，低版本毛玻璃+边缘高光兜底
 struct LiquidGlass<S: Shape>: ViewModifier {
     let shape: S
+    var interactive: Bool = false
     @ViewBuilder
     func body(content: Content) -> some View {
         if #available(iOS 26.0, *) {
-            content.glassEffect(.regular, in: shape)
+            if interactive {
+                content.glassEffect(.regular.interactive(), in: shape)
+            } else {
+                content.glassEffect(.regular, in: shape)
+            }
         } else {
             content
                 .background(.ultraThinMaterial, in: shape)
@@ -230,8 +235,34 @@ struct LiquidGlass<S: Shape>: ViewModifier {
 }
 
 extension View {
-    func liquidGlass<S: Shape>(in shape: S) -> some View {
-        modifier(LiquidGlass(shape: shape))
+    func liquidGlass<S: Shape>(in shape: S, interactive: Bool = false) -> some View {
+        modifier(LiquidGlass(shape: shape, interactive: interactive))
+    }
+
+    /// 玻璃边缘高光+顶部反光+底部折射 tint，叠在玻璃体上增强质感
+    func glassRim<S: Shape>(in shape: S) -> some View {
+        self
+            .overlay(
+                shape.stroke(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.95), Color.white.opacity(0.18), Color.white.opacity(0.55), Color.white.opacity(0.85)],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    lineWidth: 1.2
+                )
+                .allowsHitTesting(false)
+            )
+            .overlay(
+                shape.fill(
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.38), Color.white.opacity(0.05), Color.clear, Color.blue.opacity(0.07)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+                .allowsHitTesting(false)
+            )
     }
 }
 
@@ -440,11 +471,21 @@ struct ContentView: View {
             let itemW = (width - 12) / 3
             let active = dockActiveIndex(width: width)
             ZStack(alignment: .leading) {
-                Capsule()
-                    .fill(Color.blue.opacity(dockPressed ? 0.26 : 0.16))
-                    .overlay(Capsule().stroke(Color.white.opacity(0.65), lineWidth: 1))
-                    .frame(width: itemW, height: 52)
-                    .offset(x: dockPillX(width: width))
+                // Dock 本体：液态玻璃胶囊（独立底层，选中胶囊浮在其上折射）
+                Color.clear
+                    .frame(width: width, height: 64)
+                    .liquidGlass(in: Capsule())
+                    .glassRim(in: Capsule())
+                    .shadow(color: Color.black.opacity(0.14), radius: 20, y: 7)
+                // 选中胶囊：比 Dock 略高放大凸出，玻璃质感+边缘高光，滑动时跟手放大
+                Color.blue.opacity(dockPressed ? 0.10 : 0.05)
+                    .frame(width: itemW + 4, height: 72)
+                    .liquidGlass(in: Capsule(), interactive: true)
+                    .glassRim(in: Capsule())
+                    .shadow(color: Color.black.opacity(0.18), radius: dockPressed ? 16 : 10, y: dockPressed ? 6 : 3)
+                    .scaleEffect(dockPressed ? 1.07 : 1)
+                    .offset(x: dockPillX(width: width) - 2)
+                    .animation(.spring(response: 0.28, dampingFraction: 0.62), value: dockPressed)
                     .animation(dockDragX == nil ? .spring(response: 0.35, dampingFraction: 0.78) : nil, value: dockPillX(width: width))
                 HStack(spacing: 0) {
                     ForEach(Array(AppTab.allCases.enumerated()), id: \.element) { index, t in
@@ -456,8 +497,8 @@ struct ContentView: View {
                         }
                         .foregroundStyle(active == index ? Color.blue : Color.secondary)
                         .frame(width: itemW, height: 52)
-                        .scaleEffect(dockPressed && active == index ? 0.88 : 1)
-                        .opacity(dockPressed && active == index ? 0.72 : 1)
+                        .scaleEffect(dockPressed && active == index ? 1.1 : 1)
+                        .opacity(dockPressed && active != index ? 0.72 : 1)
                         .animation(.spring(response: 0.24, dampingFraction: 0.58), value: dockPressed)
                         .animation(.spring(response: 0.24, dampingFraction: 0.58), value: active)
                     }
@@ -465,8 +506,6 @@ struct ContentView: View {
                 .padding(.horizontal, 6)
             }
             .frame(width: width, height: 64)
-            .liquidGlass(in: Capsule())
-            .shadow(color: Color.black.opacity(0.12), radius: 20, y: 7)
             .scaleEffect(dockPressed ? 0.985 : 1)
             .animation(.spring(response: 0.24, dampingFraction: 0.6), value: dockPressed)
             .contentShape(Capsule())
