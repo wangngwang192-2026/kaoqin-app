@@ -3,8 +3,43 @@ import UIKit
 
 // MARK: - 数据存储
 
+enum DayMark: String, Codable {
+    case rest   // 休假（扣额度）
+    case leave  // 请假（不扣额度）
+    case holiday // 放假（不扣额度）
+
+    var label: String {
+        switch self {
+        case .rest: return "休假"
+        case .leave: return "请假"
+        case .holiday: return "放假"
+        }
+    }
+    var short: String {
+        switch self {
+        case .rest: return "休"
+        case .leave: return "请"
+        case .holiday: return "放"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .rest: return .green
+        case .leave: return .red
+        case .holiday: return .blue
+        }
+    }
+    var icon: String {
+        switch self {
+        case .rest: return "leaf.fill"
+        case .leave: return "person.crop.circle.badge.exclamationmark"
+        case .holiday: return "party.popper.fill"
+        }
+    }
+}
+
 final class AttendanceStore: ObservableObject {
-    @Published var restDays: Set<String> = [] {
+    @Published var marks: [String: DayMark] = [:] {
         didSet { save() }
     }
     @Published var paidLeave: [String: Int] = [:] {
@@ -13,13 +48,18 @@ final class AttendanceStore: ObservableObject {
     @AppStorage("leaveQuota") var leaveQuota: Int = 4
     @AppStorage("cycleStartDay") var cycleStartDay: Int = 16
 
-    private let key = "restDays.v1"
+    private let key = "marks.v2"
+    private let legacyKey = "restDays.v1"
     private let paidKey = "paidLeave.v1"
 
     init() {
         if let data = UserDefaults.standard.data(forKey: key),
-           let arr = try? JSONDecoder().decode([String].self, from: data) {
-            restDays = Set(arr)
+           let dict = try? JSONDecoder().decode([String: DayMark].self, from: data) {
+            marks = dict
+        } else if let data = UserDefaults.standard.data(forKey: legacyKey),
+                  let arr = try? JSONDecoder().decode([String].self, from: data) {
+            // 旧版休息标记迁移为休假
+            marks = Dictionary(uniqueKeysWithValues: arr.map { ($0, DayMark.rest) })
         }
         if let data = UserDefaults.standard.data(forKey: paidKey),
            let dict = try? JSONDecoder().decode([String: Int].self, from: data) {
@@ -50,22 +90,31 @@ final class AttendanceStore: ObservableObject {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(Array(restDays)) {
+        if let data = try? JSONEncoder().encode(marks) {
             UserDefaults.standard.set(data, forKey: key)
         }
     }
 
-    func toggle(_ date: Date) {
+    func setMark(_ mark: DayMark?, for date: Date) {
         let k = Self.key(for: date)
-        if restDays.contains(k) {
-            restDays.remove(k)
+        if let mark {
+            marks[k] = mark
         } else {
-            restDays.insert(k)
+            marks.removeValue(forKey: k)
         }
     }
 
+    func mark(for date: Date) -> DayMark? {
+        marks[Self.key(for: date)]
+    }
+
+    /// 休假（扣额度）
     func isRest(_ date: Date) -> Bool {
-        restDays.contains(Self.key(for: date))
+        mark(for: date) == .rest
+    }
+
+    func count(_ mark: DayMark, in cycle: Cycle) -> Int {
+        cycle.days.filter { self.mark(for: $0) == mark }.count
     }
 
     static func key(for date: Date) -> String {
@@ -239,8 +288,10 @@ struct HomeView: View {
     private var attendedCount: Int {
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
-        return cycle.days.filter { $0 <= today && !store.isRest($0) }.count
+        return cycle.days.filter { $0 <= today && store.mark(for: $0) == nil }.count
     }
+    private var leaveCount: Int { store.count(.leave, in: cycle) }
+    private var holidayCount: Int { store.count(.holiday, in: cycle) }
 
     private var paidCount: Int { store.paidDays(for: cycle) }
     private var totalQuota: Int { store.leaveQuota + paidCount }
@@ -255,7 +306,11 @@ struct HomeView: View {
                 CalendarCard(store: store, cycle: cycle)
                 HStack(spacing: 14) {
                     statCard(icon: "person.fill", tint: .green, value: attendedCount, label: "出勤", sub: "已出勤")
-                    statCard(icon: "moon.fill", tint: .blue, value: restCount, label: "休息", sub: "本周期已休")
+                    statCard(icon: "leaf.fill", tint: .green, value: restCount, label: "休假", sub: "扣假期额度")
+                }
+                HStack(spacing: 14) {
+                    statCard(icon: "person.crop.circle.badge.exclamationmark", tint: .red, value: leaveCount, label: "请假", sub: "不扣额度")
+                    statCard(icon: "party.popper.fill", tint: .blue, value: holidayCount, label: "放假", sub: "不扣额度")
                 }
                 Color.clear.frame(height: 76)
             }
@@ -453,11 +508,11 @@ struct CalendarCard: View {
                     DayCell(store: store, date: day, isPaid: store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)))
                 }
             }
-            HStack(spacing: 22) {
-                legend(color: .blue, text: "今天")
-                legend(color: .green, text: "休息日")
+            HStack(spacing: 16) {
+                legend(color: .green, text: "休假")
+                legend(color: .red, text: "请假")
+                legend(color: .blue, text: "放假")
                 legend(color: .orange, text: "带薪假")
-                legend(color: Color.gray.opacity(0.35), text: "工作日")
             }
             .padding(.top, 2)
         }
@@ -482,38 +537,62 @@ struct DayCell: View {
     let date: Date
     var isPaid: Bool = false
 
-    private var isRest: Bool { store.isRest(date) }
+    private var mark: DayMark? { store.mark(for: date) }
     private var isToday: Bool { Calendar.current.isDateInToday(date) }
     private var dayNumber: Int { Calendar.current.component(.day, from: date) }
     private var isMonthStart: Bool { dayNumber == 1 }
 
+    private var circleColor: Color {
+        if mark == .rest && isPaid { return .orange }
+        if let mark { return mark.color }
+        return .blue // 今天
+    }
+    private var filled: Bool { mark != nil || isToday }
+
     var body: some View {
-        Button {
-            withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
-                store.toggle(date)
+        Menu {
+            ForEach([DayMark.rest, .leave, .holiday], id: \.self) { m in
+                Button {
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
+                        store.setMark(m, for: date)
+                    }
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                } label: {
+                    Label(m.label, systemImage: mark == m ? "checkmark.circle.fill" : m.icon)
+                }
             }
-            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            if mark != nil {
+                Divider()
+                Button(role: .destructive) {
+                    withAnimation(.spring(response: 0.38, dampingFraction: 0.62)) {
+                        store.setMark(nil, for: date)
+                    }
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                } label: {
+                    Label("取消标记（正常上班）", systemImage: "xmark.circle")
+                }
+            }
         } label: {
             ZStack {
                 Circle()
-                    .fill(isRest && isPaid ? Color.orange : (isToday && !isRest ? Color.blue : Color.green))
-                    .opacity(isRest || isToday ? 1 : 0)
-                    .scaleEffect(isRest || isToday ? 1 : 0.4)
+                    .fill(circleColor)
+                    .opacity(filled ? 1 : 0)
+                    .scaleEffect(filled ? 1 : 0.4)
                 VStack(spacing: 0) {
                     if isMonthStart {
                         Text("\(Calendar.current.component(.month, from: date))月")
                             .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(isRest || isToday ? .white.opacity(0.9) : .blue)
+                            .foregroundStyle(filled ? .white.opacity(0.9) : .blue)
                     }
                     Text("\(dayNumber)")
                         .font(.system(size: 17, weight: isToday ? .bold : .regular, design: .rounded))
-                        .foregroundStyle(isRest || isToday ? .white : .primary)
-                    if isRest && isPaid {
+                        .foregroundStyle(filled ? .white : .primary)
+                    if mark == .rest && isPaid {
                         Text("薪")
                             .font(.system(size: 9, weight: .bold))
                             .foregroundStyle(.white.opacity(0.95))
-                    } else if isRest {
-                        Text("休")
+                    } else if let mark {
+                        Text(mark.short)
                             .font(.system(size: 9, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.95))
                     } else if isToday {
@@ -527,7 +606,8 @@ struct DayCell: View {
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .animation(.spring(response: 0.38, dampingFraction: 0.62), value: isRest)
+        .animation(.spring(response: 0.38, dampingFraction: 0.62), value: mark)
+        .animation(.spring(response: 0.38, dampingFraction: 0.62), value: isPaid)
     }
 }
 
@@ -576,11 +656,18 @@ struct HistoryView: View {
         }
     }
 
+    private func dotColor(day: Date, cycle: Cycle) -> Color {
+        if store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)) { return .orange }
+        return store.mark(for: day)?.color ?? Color.gray.opacity(0.25)
+    }
+
     private func historyCard(cycle: Cycle, isCurrent: Bool) -> some View {
-        let rest = cycle.days.filter { store.isRest($0) }.count
+        let rest = store.count(.rest, in: cycle)
+        let leave = store.count(.leave, in: cycle)
+        let holiday = store.count(.holiday, in: cycle)
         let cal = Calendar.current
         let today = cal.startOfDay(for: Date())
-        let attended = cycle.days.filter { $0 <= today && !store.isRest($0) }.count
+        let attended = cycle.days.filter { $0 <= today && store.mark(for: $0) == nil }.count
         let remain = store.leaveQuota + store.paidDays(for: cycle) - rest
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -616,10 +703,24 @@ struct HistoryView: View {
                         .fontWeight(.semibold)
                 }
                 HStack(spacing: 5) {
-                    Circle().fill(Color.blue).frame(width: 8, height: 8)
-                    Text("休息")
+                    Circle().fill(Color.green).frame(width: 8, height: 8)
+                    Text("休假")
                         .foregroundStyle(.secondary)
                     Text("\(rest) 天")
+                        .fontWeight(.semibold)
+                }
+                HStack(spacing: 5) {
+                    Circle().fill(Color.red).frame(width: 8, height: 8)
+                    Text("请假")
+                        .foregroundStyle(.secondary)
+                    Text("\(leave) 天")
+                        .fontWeight(.semibold)
+                }
+                HStack(spacing: 5) {
+                    Circle().fill(Color.blue).frame(width: 8, height: 8)
+                    Text("放假")
+                        .foregroundStyle(.secondary)
+                    Text("\(holiday) 天")
                         .fontWeight(.semibold)
                 }
                 Spacer()
@@ -631,8 +732,8 @@ struct HistoryView: View {
             HStack(spacing: 4) {
                 ForEach(cycle.days, id: \.self) { day in
                     Circle()
-                        .fill(store.paidRestKeys(for: cycle).contains(AttendanceStore.key(for: day)) ? Color.orange : (store.isRest(day) ? Color.green : Color.gray.opacity(0.25)))
-                        .frame(width: store.isRest(day) ? 9 : 6, height: store.isRest(day) ? 9 : 6)
+                        .fill(dotColor(day: day, cycle: cycle))
+                        .frame(width: store.mark(for: day) != nil ? 9 : 6, height: store.mark(for: day) != nil ? 9 : 6)
                 }
                 Spacer()
                 Text("休息分布")
@@ -674,7 +775,7 @@ struct CycleDetailView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(cycle.title)
                             .font(.system(size: 26, weight: .bold))
-                        Text("休息 \(restCount) 天 · 点日期可修改")
+                        Text("休假 \(restCount) 天 · 请假 \(store.count(.leave, in: cycle)) 天 · 放假 \(store.count(.holiday, in: cycle)) 天 · 点日期可修改")
                             .font(.system(size: 14))
                             .foregroundStyle(.secondary)
                     }
