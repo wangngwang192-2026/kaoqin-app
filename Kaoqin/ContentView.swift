@@ -192,6 +192,17 @@ struct MarkPopupOverlay: View {
     @ObservedObject var store: AttendanceStore
     @ObservedObject var popup: MarkPopup
 
+    /// 弹窗位置：默认右下方，右边不够改左下方，底部不够改上方
+    static func popupPosition(anchor: CGRect, width w: CGFloat, height h: CGFloat, in size: CGSize) -> CGPoint {
+        var x = anchor.minX
+        if x + w > size.width - 12 { x = anchor.maxX - w }
+        x = max(12, min(x, size.width - w - 12))
+        var y = anchor.maxY + 6
+        if y + h > size.height - 12 { y = anchor.minY - h - 6 }
+        y = max(12, y)
+        return CGPoint(x: x, y: y)
+    }
+
     var body: some View {
         GeometryReader { geo in
             if let date = popup.date, let cycle = popup.cycle {
@@ -206,12 +217,9 @@ struct MarkPopupOverlay: View {
                 let w: CGFloat = 124
                 let h: CGFloat = CGFloat(rows) * 40 + (mark == nil ? 12 : 21)
                 // 默认右下方，右边不够改左下方，底部不够改上方
-                var x = anchor.minX
-                if x + w > geo.size.width - 12 { x = anchor.maxX - w }
-                x = max(12, min(x, geo.size.width - w - 12))
-                var y = anchor.maxY + 6
-                if y + h > geo.size.height - 12 { y = anchor.minY - h - 6 }
-                y = max(12, y)
+                let pos = Self.popupPosition(anchor: anchor, width: w, height: h, in: geo.size)
+                let x = pos.x
+                let y = pos.y
 
                 ZStack(alignment: .topLeading) {
                     Color.black.opacity(0.001)
